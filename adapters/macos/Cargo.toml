@@ -39,8 +39,23 @@ objc2-app-kit = { version = "0.2.0", features = [
 
 [dev-dependencies]
 libtest-mimic = "0.8.2"
+objc2-app-kit = { version = "0.2.0", features = [
+    "NSAccessibility",
+    "NSAccessibilityElement",
+    "NSAccessibilityProtocols",
+    "NSApplication",
+    "NSGraphics",
+    "NSResponder",
+    "NSView",
+    "NSWindow",
+] }
 
 # AppKit must be used from the main thread, where libtest doesn't run tests.
 [[test]]
 name = "integration"
+harness = false
+
+# AppKit windows require the main thread, which the default test harness does not provide.
+[[test]]
+name = "native_children"
 harness = false
