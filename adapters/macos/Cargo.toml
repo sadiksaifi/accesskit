@@ -59,3 +59,7 @@ harness = false
 [[test]]
 name = "native_children"
 harness = false
+
+[[test]]
+name = "heading_roles"
+harness = false
