@@ -30,6 +30,8 @@ dependency for the core's serialization regressions.
 - `feat(macos): show context menus through AXShowMenu`
 - `feat(macos): publish the contents on each side of a splitter`
 - `feat(macos): publish disclosure state for expandable nodes`
+- `fix(macos): announce disclosure changes only between presented states`
+- `fix(macos): list nested outline rows and keep row counts within their container`
 - `fix(atspi): publish the application root before registry embedding`
 - `fix(atspi): start the method dispatcher before registry embedding`
 - `fix(atspi): treat a new tab list's or tree's selection as initial, not changed`
@@ -51,18 +53,32 @@ position from the leading edge, as in AppKit, so a splitter at zero has no previ
 `splitter_contents` integration test checks both orientations, a filtered container, a sibling
 spanning the split, a splitter at zero, and nodes without contents on the main thread.
 
-The disclosure patch publishes `AXDisclosing` for a tree item or row with an expanded state and
+The disclosure patches publish `AXDisclosing` for a tree item or row with an expanded state and
 `AXExpanded` for a combo box, disclosure triangle, or untoggled button with one. Every tree item or
 row with a level publishes `AXDisclosureLevel`, as each row of AppKit's outline view does, so
 VoiceOver conveys the hierarchy of rows that cannot expand. Each selector is allowed only when its
-state or level is present. AccessKit levels start at one, as ARIA's `aria-level`, Chromium, and
-SpaceTerm count them, and AppKit's disclosure levels start at zero, so the first level is published
-as zero. When a row's expanded state changes, the adapter posts `AXRowExpanded` or `AXRowCollapsed`
-so VoiceOver announces it. AppKit defines no public notification for other expandable controls. The
-`disclosure_state` integration test checks expanded and collapsed rows, a leveled row without an
-expanded state, a row without either, expandable controls, roles without an expanded state, and the
-states after an update on the main thread. AppKit offers no in-process way to observe posted
-notifications, so the test does not observe them.
+state or a representable level is present. AccessKit levels start at one, as ARIA's `aria-level`,
+Chromium, and SpaceTerm count them, and AppKit's disclosure levels start at zero, so the first level
+is published as zero. A level beyond `NSInteger` is omitted.
+
+A change between two presented states posts `AXRowExpanded` or `AXRowCollapsed` on the row, or
+`AXExpandedChanged` on an expandable control. The SDK declares `AXExpandedChanged` in
+`AXWebConstants.h`, and WebKit and Chromium post it for controls other than rows. A node that only
+now becomes presented, and a created or removed node, posts no change. AppKit delivers a row's
+notification to observers of its accessibility parent. A nested row's parent is the row containing
+it, while `NSOutlineView` makes the outline the parent of every row, so an observer of the outline
+alone misses a nested row's notification. As in WebKit, the adapter also posts
+`AXRowCountChanged` on the outline, once per update, and the outline's `AXRows` and
+`AXSelectedRows` list every presented row in tree order, nested rows included, so the observer finds
+the changed row. Its `AXChildren` stay hierarchical. Rows inside a collapsed parent appear only if
+the application presents them. A nested container with selectable children lists its own rows. The
+row count change goes only to an outline that is the row's nearest such container, so a row in a
+grid inside a tree item notifies only itself. SpaceTerm's Workspace Group rows and their members
+are siblings directly under the sidebar tree, so its outline rows are unchanged. The event
+generator's unit tests check each queued notification's name, target, and count, including updates
+that change another property and keep the expanded state. The `disclosure_state` integration test
+checks the states, selectors, levels, and outline rows on the main thread, including a row without
+either state or level and an oversized level.
 
 The heading patch changes `Role::Heading` from `Heading` to `AXHeading` so VoiceOver can
 recognize headings. `Role::DocSubtitle` already maps to `AXHeading` in the role table and

@@ -191,10 +191,10 @@ impl Adapter {
                 result
             }
             State::Active(context) => {
-                let mut event_generator = EventGenerator::new(context.clone());
+                let mut event_generator = EventGenerator::new();
                 let mut tree = context.tree.borrow_mut();
                 tree.update_and_process_changes(update_factory(), &mut event_generator);
-                Some(event_generator.into_result())
+                Some(event_generator.into_result(Rc::clone(context)))
             }
         }
     }
@@ -218,10 +218,10 @@ impl Adapter {
                 None
             }
             State::Active(context) => {
-                let mut event_generator = EventGenerator::new(context.clone());
+                let mut event_generator = EventGenerator::new();
                 let mut tree = context.tree.borrow_mut();
                 tree.update_host_focus_state_and_process_changes(is_focused, &mut event_generator);
-                Some(event_generator.into_result())
+                Some(event_generator.into_result(Rc::clone(context)))
             }
         }
     }

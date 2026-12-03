@@ -366,18 +366,19 @@ impl NodeWrapper<'_> {
         self.0.data().is_expanded()
     }
 
-    /// The zero-based disclosure level of an outline row with a level.
-    fn disclosure_level(&self) -> Option<usize> {
+    /// The zero-based disclosure level of an outline row with a level AppKit can represent.
+    fn disclosure_level(&self) -> Option<NSInteger> {
         if !self.is_outline_row() {
             return None;
         }
         // AccessKit levels follow ARIA's one-based `aria-level`, as in Chromium, while AppKit's
         // disclosure levels start at zero.
-        self.0.level().map(|level| level.saturating_sub(1))
+        let level = self.0.level()?.saturating_sub(1);
+        level.try_into().ok()
     }
 
     /// The expanded state of a control that AppKit publishes as expandable, if it has one.
-    fn is_expanded(&self) -> Option<bool> {
+    pub(crate) fn is_expanded(&self) -> Option<bool> {
         let expandable = match self.0.role() {
             Role::ComboBox | Role::EditableComboBox | Role::DisclosureTriangle => true,
             Role::Button | Role::DefaultButton => self.0.toggled().is_none(),
@@ -387,6 +388,32 @@ impl NodeWrapper<'_> {
             return None;
         }
         self.0.data().is_expanded()
+    }
+}
+
+/// The rows AppKit lists for a container with selectable children.
+///
+/// An outline lists every presented item in tree order, nested items included, as WebKit does, so
+/// an observer refreshing its rows after a disclosure change finds the changed row. Other containers
+/// list their items.
+fn container_rows<'a>(container: &Node<'a>) -> Vec<Node<'a>> {
+    if container.role() != Role::Tree {
+        return container.items(filter).collect();
+    }
+    let mut rows = Vec::new();
+    collect_outline_rows(container, &mut rows);
+    rows
+}
+
+fn collect_outline_rows<'a>(node: &Node<'a>, rows: &mut Vec<Node<'a>>) {
+    for child in node.filtered_children(filter) {
+        if child.is_item_like() {
+            rows.push(child);
+        }
+        // A nested container lists its own rows.
+        if !child.is_container_with_selectable_children() {
+            collect_outline_rows(&child, rows);
+        }
     }
 }
 
@@ -473,10 +500,10 @@ declare_class!(
                 if !wrapper.is_container_with_selectable_children() {
                     return None;
                 }
-                let platform_nodes = node
-                    .items(filter)
-                    .filter(|item| item.is_selected() == Some(true))
-                    .map(|child| context.get_or_create_platform_node(child.id()))
+                let platform_nodes = container_rows(node)
+                    .into_iter()
+                    .filter(|row| row.is_selected() == Some(true))
+                    .map(|row| context.get_or_create_platform_node(row.id()))
                     .collect::<Vec<Id<PlatformNode>>>();
                 Some(NSArray::from_vec(platform_nodes))
             })
@@ -673,7 +700,6 @@ declare_class!(
         fn disclosure_level(&self) -> NSInteger {
             self.resolve(|node| NodeWrapper(node).disclosure_level())
                 .flatten()
-                .and_then(|level| level.try_into().ok())
                 .unwrap_or(0)
         }
 
@@ -1167,9 +1193,9 @@ declare_class!(
                 if !wrapper.is_container_with_selectable_children() {
                     return None;
                 }
-                let platform_nodes = node
-                    .items(filter)
-                    .map(|child| context.get_or_create_platform_node(child.id()))
+                let platform_nodes = container_rows(node)
+                    .into_iter()
+                    .map(|row| context.get_or_create_platform_node(row.id()))
                     .collect::<Vec<Id<PlatformNode>>>();
                 Some(NSArray::from_vec(platform_nodes))
             })
@@ -1183,10 +1209,10 @@ declare_class!(
                 if !wrapper.is_container_with_selectable_children() {
                     return None;
                 }
-                let platform_nodes = node
-                    .items(filter)
-                    .filter(|item| item.is_selected() == Some(true))
-                    .map(|child| context.get_or_create_platform_node(child.id()))
+                let platform_nodes = container_rows(node)
+                    .into_iter()
+                    .filter(|row| row.is_selected() == Some(true))
+                    .map(|row| context.get_or_create_platform_node(row.id()))
                     .collect::<Vec<Id<PlatformNode>>>();
                 Some(NSArray::from_vec(platform_nodes))
             })
