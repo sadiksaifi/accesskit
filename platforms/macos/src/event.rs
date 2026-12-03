@@ -286,6 +286,19 @@ impl TreeChangeHandler for EventGenerator {
                 });
             }
         }
+        // AppKit defines no public notification for other expandable controls, so VoiceOver
+        // reads their expanded state when it next describes them.
+        match (old_wrapper.is_disclosed(), new_wrapper.is_disclosed()) {
+            (Some(false), Some(true)) => self.events.push(QueuedEvent::Generic {
+                node_id,
+                notification: unsafe { NSAccessibilityRowExpandedNotification },
+            }),
+            (Some(true), Some(false)) => self.events.push(QueuedEvent::Generic {
+                node_id,
+                notification: unsafe { NSAccessibilityRowCollapsedNotification },
+            }),
+            _ => {}
+        }
         if old_wrapper.supports_text_ranges()
             && new_wrapper.supports_text_ranges()
             && old_wrapper.raw_text_selection() != new_wrapper.raw_text_selection()
