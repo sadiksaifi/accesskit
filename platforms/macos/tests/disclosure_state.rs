@@ -26,6 +26,9 @@ const MENU_BUTTON: NodeId = NodeId(7);
 const TOGGLE: NodeId = NodeId(8);
 const GROUP_LABEL: NodeId = NodeId(9);
 const OVERSIZED: NodeId = NodeId(10);
+const COLLAPSED_MEMBER: NodeId = NodeId(11);
+const NESTED_LIST: NodeId = NodeId(12);
+const OPTION: NodeId = NodeId(13);
 
 fn tree_item(level: Option<usize>, expanded: Option<bool>) -> Node {
     let mut node = Node::new(Role::TreeItem);
@@ -44,6 +47,21 @@ fn group_row(expanded: bool) -> Node {
     node
 }
 
+fn collapsed_group_row(expanded: bool) -> Node {
+    let mut node = tree_item(Some(2), Some(expanded));
+    node.set_children(vec![COLLAPSED_MEMBER]);
+    node
+}
+
+/// A member row, which its application hides while its Group is collapsed.
+fn member_row(hidden: bool) -> Node {
+    let mut node = tree_item(Some(3), None);
+    if hidden {
+        node.set_hidden();
+    }
+    node
+}
+
 fn expandable(role: Role, expanded: bool) -> Node {
     let mut node = Node::new(role);
     node.set_expanded(expanded);
@@ -58,6 +76,10 @@ impl ActivationHandler for InitialTree {
         root.set_children(vec![TREE, COMBO_BOX, MENU_BUTTON, TOGGLE, GROUP_LABEL]);
         let mut tree = Node::new(Role::Tree);
         tree.set_children(vec![GROUP, COLLAPSED_GROUP, UNLEVELED, OVERSIZED]);
+        let mut unleveled = tree_item(None, None);
+        unleveled.set_children(vec![NESTED_LIST]);
+        let mut nested_list = Node::new(Role::ListBox);
+        nested_list.set_children(vec![OPTION]);
         let mut toggle = expandable(Role::Button, true);
         toggle.set_toggled(Toggled::True);
         Some(TreeUpdate {
@@ -66,8 +88,11 @@ impl ActivationHandler for InitialTree {
                 (TREE, tree),
                 (GROUP, group_row(true)),
                 (MEMBER, tree_item(Some(2), None)),
-                (COLLAPSED_GROUP, tree_item(Some(2), Some(false))),
-                (UNLEVELED, tree_item(None, None)),
+                (COLLAPSED_GROUP, collapsed_group_row(false)),
+                (COLLAPSED_MEMBER, member_row(true)),
+                (UNLEVELED, unleveled),
+                (NESTED_LIST, nested_list),
+                (OPTION, Node::new(Role::ListBoxOption)),
                 (OVERSIZED, tree_item(Some(usize::MAX), Some(true))),
                 (COMBO_BOX, expandable(Role::ComboBox, true)),
                 (MENU_BUTTON, expandable(Role::Button, false)),
@@ -90,6 +115,11 @@ impl ActionHandler for NoActions {
 fn children(element: &NSObject) -> Vec<Id<NSObject>> {
     let children: Id<NSArray<NSObject>> = unsafe { msg_send_id![element, accessibilityChildren] };
     children.to_vec_retained()
+}
+
+fn outline_rows(element: &NSObject) -> Vec<*const NSObject> {
+    let rows: Id<NSArray<NSObject>> = unsafe { msg_send_id![element, accessibilityRows] };
+    rows.to_vec_retained().iter().map(Id::as_ptr).collect()
 }
 
 fn allows(element: &NSObject, selector: Sel) -> bool {
@@ -145,6 +175,18 @@ fn main() {
     let [member] = members.as_slice() else {
         panic!("the group presents one member, found {}", members.len());
     };
+    assert_eq!(
+        children(collapsed_group).len(),
+        0,
+        "the hidden member is not presented"
+    );
+
+    // The outline's children stay hierarchical, while its rows list every presented row in
+    // tree order, as in WebKit. The nested list box lists its own option.
+    assert_eq!(
+        outline_rows(tree),
+        [group, member, collapsed_group, unleveled, oversized].map(Id::as_ptr)
+    );
 
     assert!(allows_disclosed(group));
     assert!(allows_level(group));
@@ -211,7 +253,13 @@ fn main() {
         .update_if_active(|| TreeUpdate {
             nodes: vec![
                 (GROUP, group_row(false)),
-                (COLLAPSED_GROUP, tree_item(Some(2), Some(true))),
+                (MEMBER, {
+                    let mut node = tree_item(Some(2), None);
+                    node.set_hidden();
+                    node
+                }),
+                (COLLAPSED_GROUP, collapsed_group_row(true)),
+                (COLLAPSED_MEMBER, member_row(false)),
                 (COMBO_BOX, expandable(Role::ComboBox, false)),
             ],
             tree: None,
@@ -223,5 +271,14 @@ fn main() {
     assert!(!is_disclosed(group));
     assert!(is_disclosed(collapsed_group));
     assert!(!is_expanded(combo_box));
+    let revealed = children(collapsed_group);
+    let [revealed] = revealed.as_slice() else {
+        panic!("the expanded Group presents its member");
+    };
+    assert_eq!(
+        outline_rows(tree),
+        [group, collapsed_group, revealed, unleveled, oversized].map(Id::as_ptr),
+        "the outline's rows follow the members its application presents"
+    );
     println!("disclosure_state: ok");
 }

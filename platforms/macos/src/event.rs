@@ -217,22 +217,20 @@ impl EventGenerator {
         self.selected_rows_changed.insert(id);
     }
 
-    /// Queues a row count change on the outline containing `row`, once per update.
+    /// Queues a row count change on the outline that lists `row`, once per update.
     ///
     /// AppKit delivers a row's notification to observers of its accessibility parent, which for a
     /// nested row is the row containing it rather than the outline, so outline observers learn of
-    /// every disclosure change through the row count, as in WebKit.
+    /// every disclosure change through the row count and find the row in `AXRows`, as in WebKit.
+    /// A row in another container, such as a grid inside a tree item, belongs to that container.
     fn enqueue_row_count_change_if_needed(&mut self, row: &Node) {
-        let mut ancestor = row.filtered_parent(&filter);
-        let id = loop {
-            match ancestor {
-                Some(node) if matches!(node.role(), Role::Tree | Role::TreeGrid) => {
-                    break node.id();
-                }
-                Some(node) => ancestor = node.filtered_parent(&filter),
-                None => return,
-            }
+        let Some(container) = row.selection_container(&filter) else {
+            return;
         };
+        if container.role() != Role::Tree {
+            return;
+        }
+        let id = container.id();
         if self.row_count_changed.insert(id) {
             self.events.push(QueuedEvent::Generic {
                 node_id: id,
@@ -405,6 +403,9 @@ mod tests {
     const GENERIC_GROUP: LocalNodeId = LocalNodeId(7);
     const LOOSE_ROW: LocalNodeId = LocalNodeId(8);
     const ADDED: LocalNodeId = LocalNodeId(9);
+    const GRID_ITEM: LocalNodeId = LocalNodeId(10);
+    const GRID: LocalNodeId = LocalNodeId(11);
+    const GRID_ROW: LocalNodeId = LocalNodeId(12);
 
     /// A queued event as its notification name and target, or `"destroyed"` for a removal.
     type Event = (String, Option<LocalNodeId>);
@@ -428,6 +429,17 @@ mod tests {
         node
     }
 
+    fn grid_row(expanded: bool) -> Node {
+        let mut node = Node::new(Role::Row);
+        node.set_expanded(expanded);
+        node
+    }
+
+    fn labeled(mut node: Node, label: &str) -> Node {
+        node.set_label(label);
+        node
+    }
+
     fn hidden_row(hidden: bool, expanded: bool) -> Node {
         let mut node = tree_item(expanded, &[]);
         if hidden {
@@ -443,7 +455,7 @@ mod tests {
             TreeUpdate {
                 nodes: vec![
                     (ROOT, root),
-                    (OUTLINE, outline(&[GROUP, HIDDEN])),
+                    (OUTLINE, outline(&[GROUP, HIDDEN, GRID_ITEM])),
                     (GROUP, tree_item(true, &[NESTED])),
                     (NESTED, tree_item(true, &[LEAF])),
                     (LEAF, Node::new(Role::TreeItem)),
@@ -451,6 +463,17 @@ mod tests {
                     (COMBO_BOX, expandable(Role::EditableComboBox, false)),
                     (GENERIC_GROUP, expandable(Role::Group, false)),
                     (LOOSE_ROW, tree_item(true, &[])),
+                    (GRID_ITEM, {
+                        let mut node = Node::new(Role::TreeItem);
+                        node.set_children(vec![GRID]);
+                        node
+                    }),
+                    (GRID, {
+                        let mut node = Node::new(Role::Grid);
+                        node.set_children(vec![GRID_ROW]);
+                        node
+                    }),
+                    (GRID_ROW, grid_row(true)),
                 ],
                 tree: Some(TreeData::new(ROOT)),
                 tree_id: TreeId::ROOT,
@@ -559,6 +582,16 @@ mod tests {
     }
 
     #[test]
+    fn a_row_in_a_nested_grid_does_not_notify_the_outer_outline() {
+        let mut tree = initial_tree();
+        assert_eq!(
+            update(&mut tree, vec![(GRID_ROW, grid_row(false))]),
+            [event("AXRowCollapsed", GRID_ROW)],
+            "the grid, not the outline, lists the row"
+        );
+    }
+
+    #[test]
     fn an_expandable_control_notifies_its_expanded_change() {
         let mut tree = initial_tree();
         assert_eq!(
@@ -581,15 +614,24 @@ mod tests {
             [],
             "AppKit publishes no expanded state for a group"
         );
+        // Another property changes, so the tree reports both nodes as updated.
+        let mut events = update(
+            &mut tree,
+            vec![
+                (GROUP, labeled(tree_item(true, &[NESTED]), "Group")),
+                (
+                    COMBO_BOX,
+                    labeled(expandable(Role::EditableComboBox, false), "Combo box"),
+                ),
+            ],
+        );
+        events.sort();
         assert_eq!(
-            update(
-                &mut tree,
-                vec![
-                    (GROUP, tree_item(true, &[NESTED])),
-                    (COMBO_BOX, expandable(Role::EditableComboBox, false)),
-                ]
-            ),
-            [],
+            events,
+            [
+                event("AXTitleChanged", GROUP),
+                event("AXTitleChanged", COMBO_BOX)
+            ],
             "an unchanged state posts nothing"
         );
     }
@@ -610,14 +652,17 @@ mod tests {
             update(
                 &mut tree,
                 vec![
-                    (OUTLINE, outline(&[GROUP, HIDDEN, ADDED])),
+                    (OUTLINE, outline(&[GROUP, HIDDEN, GRID_ITEM, ADDED])),
                     (ADDED, tree_item(false, &[])),
                 ]
             ),
             []
         );
         assert_eq!(
-            update(&mut tree, vec![(OUTLINE, outline(&[GROUP, HIDDEN]))]),
+            update(
+                &mut tree,
+                vec![(OUTLINE, outline(&[GROUP, HIDDEN, GRID_ITEM]))]
+            ),
             [("destroyed".to_string(), None)]
         );
     }

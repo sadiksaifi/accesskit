@@ -391,6 +391,32 @@ impl NodeWrapper<'_> {
     }
 }
 
+/// The rows AppKit lists for a container with selectable children.
+///
+/// An outline lists every presented item in tree order, nested items included, as WebKit does, so
+/// an observer refreshing its rows after a disclosure change finds the changed row. Other containers
+/// list their items.
+fn container_rows<'a>(container: &Node<'a>) -> Vec<Node<'a>> {
+    if container.role() != Role::Tree {
+        return container.items(filter).collect();
+    }
+    let mut rows = Vec::new();
+    collect_outline_rows(container, &mut rows);
+    rows
+}
+
+fn collect_outline_rows<'a>(node: &Node<'a>, rows: &mut Vec<Node<'a>>) {
+    for child in node.filtered_children(filter) {
+        if child.is_item_like() {
+            rows.push(child);
+        }
+        // A nested container lists its own rows.
+        if !child.is_container_with_selectable_children() {
+            collect_outline_rows(&child, rows);
+        }
+    }
+}
+
 // derived from objc2 0.6 `AnyObject::downcast_ref`
 // TODO: can be removed after updating objc2 to 0.6 which has `AnyObject::downcast_ref`
 fn downcast_ref<T: ClassType>(obj: &NSObject) -> Option<&T> {
@@ -474,10 +500,10 @@ declare_class!(
                 if !wrapper.is_container_with_selectable_children() {
                     return None;
                 }
-                let platform_nodes = node
-                    .items(filter)
-                    .filter(|item| item.is_selected() == Some(true))
-                    .map(|child| context.get_or_create_platform_node(child.id()))
+                let platform_nodes = container_rows(node)
+                    .into_iter()
+                    .filter(|row| row.is_selected() == Some(true))
+                    .map(|row| context.get_or_create_platform_node(row.id()))
                     .collect::<Vec<Id<PlatformNode>>>();
                 Some(NSArray::from_vec(platform_nodes))
             })
@@ -1167,9 +1193,9 @@ declare_class!(
                 if !wrapper.is_container_with_selectable_children() {
                     return None;
                 }
-                let platform_nodes = node
-                    .items(filter)
-                    .map(|child| context.get_or_create_platform_node(child.id()))
+                let platform_nodes = container_rows(node)
+                    .into_iter()
+                    .map(|row| context.get_or_create_platform_node(row.id()))
                     .collect::<Vec<Id<PlatformNode>>>();
                 Some(NSArray::from_vec(platform_nodes))
             })
@@ -1183,10 +1209,10 @@ declare_class!(
                 if !wrapper.is_container_with_selectable_children() {
                     return None;
                 }
-                let platform_nodes = node
-                    .items(filter)
-                    .filter(|item| item.is_selected() == Some(true))
-                    .map(|child| context.get_or_create_platform_node(child.id()))
+                let platform_nodes = container_rows(node)
+                    .into_iter()
+                    .filter(|row| row.is_selected() == Some(true))
+                    .map(|row| context.get_or_create_platform_node(row.id()))
                     .collect::<Vec<Id<PlatformNode>>>();
                 Some(NSArray::from_vec(platform_nodes))
             })
