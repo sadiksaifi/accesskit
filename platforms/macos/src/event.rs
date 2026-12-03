@@ -8,7 +8,7 @@ use accesskit_consumer::{FilterResult, Node, NodeId, TreeChangeHandler};
 use hashbrown::HashSet;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2_app_kit::*;
-use objc2_foundation::{NSMutableDictionary, NSNumber, NSString};
+use objc2_foundation::{NSMutableDictionary, NSNumber, NSString, ns_string};
 use std::{collections::VecDeque, rc::Rc};
 
 use crate::{
@@ -130,6 +130,10 @@ impl QueuedEvents {
     }
 }
 
+fn expanded_changed_notification() -> &'static NSAccessibilityNotificationName {
+    ns_string!("AXExpandedChanged")
+}
+
 pub(crate) fn focus_event(node_id: NodeId) -> QueuedEvent {
     QueuedEvent::Generic {
         node_id,
@@ -138,24 +142,24 @@ pub(crate) fn focus_event(node_id: NodeId) -> QueuedEvent {
 }
 
 pub(crate) struct EventGenerator {
-    context: Rc<Context>,
     events: Vec<QueuedEvent>,
     text_changed: HashSet<NodeId>,
     selected_rows_changed: HashSet<NodeId>,
+    row_count_changed: HashSet<NodeId>,
 }
 
 impl EventGenerator {
-    pub(crate) fn new(context: Rc<Context>) -> Self {
+    pub(crate) fn new() -> Self {
         Self {
-            context,
             events: Vec::new(),
             text_changed: HashSet::new(),
             selected_rows_changed: HashSet::new(),
+            row_count_changed: HashSet::new(),
         }
     }
 
-    pub(crate) fn into_result(self) -> QueuedEvents {
-        QueuedEvents::new(self.context, self.events)
+    pub(crate) fn into_result(self, context: Rc<Context>) -> QueuedEvents {
+        QueuedEvents::new(context, self.events)
     }
 
     fn remove_subtree(&mut self, node: &Node) {
@@ -211,6 +215,30 @@ impl EventGenerator {
             notification: unsafe { NSAccessibilitySelectedRowsChangedNotification },
         });
         self.selected_rows_changed.insert(id);
+    }
+
+    /// Queues a row count change on the outline containing `row`, once per update.
+    ///
+    /// AppKit delivers a row's notification to observers of its accessibility parent, which for a
+    /// nested row is the row containing it rather than the outline, so outline observers learn of
+    /// every disclosure change through the row count, as in WebKit.
+    fn enqueue_row_count_change_if_needed(&mut self, row: &Node) {
+        let mut ancestor = row.filtered_parent(&filter);
+        let id = loop {
+            match ancestor {
+                Some(node) if matches!(node.role(), Role::Tree | Role::TreeGrid) => {
+                    break node.id();
+                }
+                Some(node) => ancestor = node.filtered_parent(&filter),
+                None => return,
+            }
+        };
+        if self.row_count_changed.insert(id) {
+            self.events.push(QueuedEvent::Generic {
+                node_id: id,
+                notification: unsafe { NSAccessibilityRowCountChangedNotification },
+            });
+        }
     }
 
     fn enqueue_selected_rows_change_if_needed(&mut self, node: &Node) {
@@ -286,18 +314,36 @@ impl TreeChangeHandler for EventGenerator {
                 });
             }
         }
-        // AppKit defines no public notification for other expandable controls, so VoiceOver
-        // reads their expanded state when it next describes them.
-        match (old_wrapper.is_disclosed(), new_wrapper.is_disclosed()) {
-            (Some(false), Some(true)) => self.events.push(QueuedEvent::Generic {
-                node_id,
-                notification: unsafe { NSAccessibilityRowExpandedNotification },
-            }),
-            (Some(true), Some(false)) => self.events.push(QueuedEvent::Generic {
-                node_id,
-                notification: unsafe { NSAccessibilityRowCollapsedNotification },
-            }),
-            _ => {}
+        // A row or control that only now becomes visible presents its state on arrival, so only
+        // a change between two presented states is announced.
+        if old_filter_result == FilterResult::Include {
+            if let (Some(old_disclosed), Some(new_disclosed)) =
+                (old_wrapper.is_disclosed(), new_wrapper.is_disclosed())
+            {
+                if old_disclosed != new_disclosed {
+                    self.enqueue_row_count_change_if_needed(new_node);
+                    self.events.push(QueuedEvent::Generic {
+                        node_id,
+                        notification: if new_disclosed {
+                            unsafe { NSAccessibilityRowExpandedNotification }
+                        } else {
+                            unsafe { NSAccessibilityRowCollapsedNotification }
+                        },
+                    });
+                }
+            }
+            if let (Some(old_expanded), Some(new_expanded)) =
+                (old_wrapper.is_expanded(), new_wrapper.is_expanded())
+            {
+                if old_expanded != new_expanded {
+                    // The SDK declares this name in AXWebConstants.h, and WebKit and Chromium post
+                    // it for expandable controls other than rows.
+                    self.events.push(QueuedEvent::Generic {
+                        node_id,
+                        notification: expanded_changed_notification(),
+                    });
+                }
+            }
         }
         if old_wrapper.supports_text_ranges()
             && new_wrapper.supports_text_ranges()
@@ -339,5 +385,240 @@ impl TreeChangeHandler for EventGenerator {
             self.enqueue_selected_rows_change_if_needed(node);
         }
         self.events.push(QueuedEvent::NodeDestroyed(node.id()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use accesskit::{Node, NodeId as LocalNodeId, Role, Tree as TreeData, TreeId, TreeUpdate};
+    use accesskit_consumer::Tree;
+
+    use super::{EventGenerator, QueuedEvent};
+
+    const ROOT: LocalNodeId = LocalNodeId(0);
+    const OUTLINE: LocalNodeId = LocalNodeId(1);
+    const GROUP: LocalNodeId = LocalNodeId(2);
+    const NESTED: LocalNodeId = LocalNodeId(3);
+    const LEAF: LocalNodeId = LocalNodeId(4);
+    const HIDDEN: LocalNodeId = LocalNodeId(5);
+    const COMBO_BOX: LocalNodeId = LocalNodeId(6);
+    const GENERIC_GROUP: LocalNodeId = LocalNodeId(7);
+    const LOOSE_ROW: LocalNodeId = LocalNodeId(8);
+    const ADDED: LocalNodeId = LocalNodeId(9);
+
+    /// A queued event as its notification name and target, or `"destroyed"` for a removal.
+    type Event = (String, Option<LocalNodeId>);
+
+    fn tree_item(expanded: bool, children: &[LocalNodeId]) -> Node {
+        let mut node = Node::new(Role::TreeItem);
+        node.set_expanded(expanded);
+        node.set_children(children.to_vec());
+        node
+    }
+
+    fn outline(children: &[LocalNodeId]) -> Node {
+        let mut node = Node::new(Role::Tree);
+        node.set_children(children.to_vec());
+        node
+    }
+
+    fn expandable(role: Role, expanded: bool) -> Node {
+        let mut node = Node::new(role);
+        node.set_expanded(expanded);
+        node
+    }
+
+    fn hidden_row(hidden: bool, expanded: bool) -> Node {
+        let mut node = tree_item(expanded, &[]);
+        if hidden {
+            node.set_hidden();
+        }
+        node
+    }
+
+    fn initial_tree() -> Tree {
+        let mut root = Node::new(Role::Window);
+        root.set_children(vec![OUTLINE, COMBO_BOX, GENERIC_GROUP, LOOSE_ROW]);
+        Tree::new(
+            TreeUpdate {
+                nodes: vec![
+                    (ROOT, root),
+                    (OUTLINE, outline(&[GROUP, HIDDEN])),
+                    (GROUP, tree_item(true, &[NESTED])),
+                    (NESTED, tree_item(true, &[LEAF])),
+                    (LEAF, Node::new(Role::TreeItem)),
+                    (HIDDEN, hidden_row(true, true)),
+                    (COMBO_BOX, expandable(Role::EditableComboBox, false)),
+                    (GENERIC_GROUP, expandable(Role::Group, false)),
+                    (LOOSE_ROW, tree_item(true, &[])),
+                ],
+                tree: Some(TreeData::new(ROOT)),
+                tree_id: TreeId::ROOT,
+                focus: ROOT,
+            },
+            true,
+        )
+    }
+
+    fn update(tree: &mut Tree, nodes: Vec<(LocalNodeId, Node)>) -> Vec<Event> {
+        let mut generator = EventGenerator::new();
+        tree.update_and_process_changes(
+            TreeUpdate {
+                nodes,
+                tree: None,
+                tree_id: TreeId::ROOT,
+                focus: ROOT,
+            },
+            &mut generator,
+        );
+        generator
+            .events
+            .into_iter()
+            .map(|event| match event {
+                QueuedEvent::Generic {
+                    node_id,
+                    notification,
+                } => (
+                    notification.to_string(),
+                    tree.state()
+                        .locate_node(node_id)
+                        .map(|(local_id, _)| local_id),
+                ),
+                QueuedEvent::NodeDestroyed(_) => ("destroyed".to_string(), None),
+                QueuedEvent::Announcement { .. } => ("announcement".to_string(), None),
+            })
+            .collect()
+    }
+
+    fn event(name: &str, target: LocalNodeId) -> Event {
+        (name.to_string(), Some(target))
+    }
+
+    #[test]
+    fn collapsing_a_row_notifies_the_row_and_its_outline() {
+        let mut tree = initial_tree();
+        assert_eq!(
+            update(&mut tree, vec![(GROUP, tree_item(false, &[NESTED]))]),
+            [
+                event("AXRowCountChanged", OUTLINE),
+                event("AXRowCollapsed", GROUP)
+            ]
+        );
+        assert_eq!(
+            update(&mut tree, vec![(GROUP, tree_item(true, &[NESTED]))]),
+            [
+                event("AXRowCountChanged", OUTLINE),
+                event("AXRowExpanded", GROUP)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_nested_row_notifies_the_outline_that_contains_it() {
+        let mut tree = initial_tree();
+        assert_eq!(
+            update(&mut tree, vec![(NESTED, tree_item(false, &[LEAF]))]),
+            [
+                event("AXRowCountChanged", OUTLINE),
+                event("AXRowCollapsed", NESTED)
+            ]
+        );
+    }
+
+    #[test]
+    fn rows_changing_together_notify_their_outline_once() {
+        let mut tree = initial_tree();
+        let events = update(
+            &mut tree,
+            vec![
+                (GROUP, tree_item(false, &[NESTED])),
+                (NESTED, tree_item(false, &[LEAF])),
+            ],
+        );
+        let (first, rows) = events.split_first().expect("the update posts events");
+        assert_eq!(*first, event("AXRowCountChanged", OUTLINE));
+        // The tree reports updated nodes in no particular order.
+        let mut rows = rows.to_vec();
+        rows.sort();
+        assert_eq!(
+            rows,
+            [
+                event("AXRowCollapsed", GROUP),
+                event("AXRowCollapsed", NESTED)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_row_outside_an_outline_notifies_only_itself() {
+        let mut tree = initial_tree();
+        assert_eq!(
+            update(&mut tree, vec![(LOOSE_ROW, tree_item(false, &[]))]),
+            [event("AXRowCollapsed", LOOSE_ROW)]
+        );
+    }
+
+    #[test]
+    fn an_expandable_control_notifies_its_expanded_change() {
+        let mut tree = initial_tree();
+        assert_eq!(
+            update(
+                &mut tree,
+                vec![(COMBO_BOX, expandable(Role::EditableComboBox, true))]
+            ),
+            [event("AXExpandedChanged", COMBO_BOX)]
+        );
+    }
+
+    #[test]
+    fn unexposed_and_unchanged_states_post_nothing() {
+        let mut tree = initial_tree();
+        assert_eq!(
+            update(
+                &mut tree,
+                vec![(GENERIC_GROUP, expandable(Role::Group, true))]
+            ),
+            [],
+            "AppKit publishes no expanded state for a group"
+        );
+        assert_eq!(
+            update(
+                &mut tree,
+                vec![
+                    (GROUP, tree_item(true, &[NESTED])),
+                    (COMBO_BOX, expandable(Role::EditableComboBox, false)),
+                ]
+            ),
+            [],
+            "an unchanged state posts nothing"
+        );
+    }
+
+    #[test]
+    fn a_row_that_becomes_visible_presents_its_state_without_a_change() {
+        let mut tree = initial_tree();
+        assert_eq!(
+            update(&mut tree, vec![(HIDDEN, hidden_row(false, false))]),
+            []
+        );
+    }
+
+    #[test]
+    fn creating_and_removing_rows_posts_no_disclosure_change() {
+        let mut tree = initial_tree();
+        assert_eq!(
+            update(
+                &mut tree,
+                vec![
+                    (OUTLINE, outline(&[GROUP, HIDDEN, ADDED])),
+                    (ADDED, tree_item(false, &[])),
+                ]
+            ),
+            []
+        );
+        assert_eq!(
+            update(&mut tree, vec![(OUTLINE, outline(&[GROUP, HIDDEN]))]),
+            [("destroyed".to_string(), None)]
+        );
     }
 }

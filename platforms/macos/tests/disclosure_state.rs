@@ -25,6 +25,7 @@ const COMBO_BOX: NodeId = NodeId(6);
 const MENU_BUTTON: NodeId = NodeId(7);
 const TOGGLE: NodeId = NodeId(8);
 const GROUP_LABEL: NodeId = NodeId(9);
+const OVERSIZED: NodeId = NodeId(10);
 
 fn tree_item(level: Option<usize>, expanded: Option<bool>) -> Node {
     let mut node = Node::new(Role::TreeItem);
@@ -56,7 +57,7 @@ impl ActivationHandler for InitialTree {
         let mut root = Node::new(Role::Window);
         root.set_children(vec![TREE, COMBO_BOX, MENU_BUTTON, TOGGLE, GROUP_LABEL]);
         let mut tree = Node::new(Role::Tree);
-        tree.set_children(vec![GROUP, COLLAPSED_GROUP, UNLEVELED]);
+        tree.set_children(vec![GROUP, COLLAPSED_GROUP, UNLEVELED, OVERSIZED]);
         let mut toggle = expandable(Role::Button, true);
         toggle.set_toggled(Toggled::True);
         Some(TreeUpdate {
@@ -67,6 +68,7 @@ impl ActivationHandler for InitialTree {
                 (MEMBER, tree_item(Some(2), None)),
                 (COLLAPSED_GROUP, tree_item(Some(2), Some(false))),
                 (UNLEVELED, tree_item(None, None)),
+                (OVERSIZED, tree_item(Some(usize::MAX), Some(true))),
                 (COMBO_BOX, expandable(Role::ComboBox, true)),
                 (MENU_BUTTON, expandable(Role::Button, false)),
                 (TOGGLE, toggle),
@@ -136,8 +138,8 @@ fn main() {
         );
     };
     let rows = children(tree);
-    let [group, collapsed_group, unleveled] = rows.as_slice() else {
-        panic!("the tree presents three rows, found {}", rows.len());
+    let [group, collapsed_group, unleveled, oversized] = rows.as_slice() else {
+        panic!("the tree presents four rows, found {}", rows.len());
     };
     let members = children(group);
     let [member] = members.as_slice() else {
@@ -181,6 +183,12 @@ fn main() {
     );
     assert!(!allows_expanded(unleveled));
 
+    assert!(
+        !allows_level(oversized),
+        "a level AppKit cannot represent is omitted"
+    );
+    assert!(allows_disclosed(oversized));
+
     assert!(allows_expanded(combo_box));
     assert!(is_expanded(combo_box));
     assert!(
@@ -198,9 +206,7 @@ fn main() {
         "AppKit defines no expanded state for a group"
     );
 
-    // AppKit offers no in-process way to observe posted notifications, and the adapter's queued
-    // events are opaque, so this checks the state after an update that posts
-    // AXRowCollapsed and AXRowExpanded.
+    // The event generator's unit tests check the notifications this update queues.
     adapter
         .update_if_active(|| TreeUpdate {
             nodes: vec![

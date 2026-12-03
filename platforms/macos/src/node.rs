@@ -366,18 +366,19 @@ impl NodeWrapper<'_> {
         self.0.data().is_expanded()
     }
 
-    /// The zero-based disclosure level of an outline row with a level.
-    fn disclosure_level(&self) -> Option<usize> {
+    /// The zero-based disclosure level of an outline row with a level AppKit can represent.
+    fn disclosure_level(&self) -> Option<NSInteger> {
         if !self.is_outline_row() {
             return None;
         }
         // AccessKit levels follow ARIA's one-based `aria-level`, as in Chromium, while AppKit's
         // disclosure levels start at zero.
-        self.0.level().map(|level| level.saturating_sub(1))
+        let level = self.0.level()?.saturating_sub(1);
+        level.try_into().ok()
     }
 
     /// The expanded state of a control that AppKit publishes as expandable, if it has one.
-    fn is_expanded(&self) -> Option<bool> {
+    pub(crate) fn is_expanded(&self) -> Option<bool> {
         let expandable = match self.0.role() {
             Role::ComboBox | Role::EditableComboBox | Role::DisclosureTriangle => true,
             Role::Button | Role::DefaultButton => self.0.toggled().is_none(),
@@ -673,7 +674,6 @@ declare_class!(
         fn disclosure_level(&self) -> NSInteger {
             self.resolve(|node| NodeWrapper(node).disclosure_level())
                 .flatten()
-                .and_then(|level| level.try_into().ok())
                 .unwrap_or(0)
         }
 
