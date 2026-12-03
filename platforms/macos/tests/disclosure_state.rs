@@ -1,0 +1,221 @@
+// Copyright 2026 The AccessKit Authors. All rights reserved.
+// Licensed under the Apache License, Version 2.0 (found in
+// the LICENSE-APACHE file) or the MIT license (found in
+// the LICENSE-MIT file), at your option.
+
+//! Disclosure and expanded states exposed through the macOS accessibility interface.
+
+use accesskit::{
+    ActionHandler, ActionRequest, ActivationHandler, Node, NodeId, Role, Toggled, Tree, TreeId,
+    TreeUpdate,
+};
+use accesskit_macos::Adapter;
+use objc2::{msg_send, msg_send_id, rc::Id, runtime::Sel, sel};
+use objc2_app_kit::{NSApplication, NSView};
+use objc2_foundation::{MainThreadMarker, NSArray, NSInteger, NSObject, NSRect};
+use std::ffi::c_void;
+
+const ROOT: NodeId = NodeId(0);
+const TREE: NodeId = NodeId(1);
+const GROUP: NodeId = NodeId(2);
+const MEMBER: NodeId = NodeId(3);
+const COLLAPSED_GROUP: NodeId = NodeId(4);
+const UNLEVELED: NodeId = NodeId(5);
+const COMBO_BOX: NodeId = NodeId(6);
+const MENU_BUTTON: NodeId = NodeId(7);
+const TOGGLE: NodeId = NodeId(8);
+const GROUP_LABEL: NodeId = NodeId(9);
+
+fn tree_item(level: Option<usize>, expanded: Option<bool>) -> Node {
+    let mut node = Node::new(Role::TreeItem);
+    if let Some(level) = level {
+        node.set_level(level);
+    }
+    if let Some(expanded) = expanded {
+        node.set_expanded(expanded);
+    }
+    node
+}
+
+fn group_row(expanded: bool) -> Node {
+    let mut node = tree_item(Some(1), Some(expanded));
+    node.set_children(vec![MEMBER]);
+    node
+}
+
+fn expandable(role: Role, expanded: bool) -> Node {
+    let mut node = Node::new(role);
+    node.set_expanded(expanded);
+    node
+}
+
+struct InitialTree;
+
+impl ActivationHandler for InitialTree {
+    fn request_initial_tree(&mut self) -> Option<TreeUpdate> {
+        let mut root = Node::new(Role::Window);
+        root.set_children(vec![TREE, COMBO_BOX, MENU_BUTTON, TOGGLE, GROUP_LABEL]);
+        let mut tree = Node::new(Role::Tree);
+        tree.set_children(vec![GROUP, COLLAPSED_GROUP, UNLEVELED]);
+        let mut toggle = expandable(Role::Button, true);
+        toggle.set_toggled(Toggled::True);
+        Some(TreeUpdate {
+            nodes: vec![
+                (ROOT, root),
+                (TREE, tree),
+                (GROUP, group_row(true)),
+                (MEMBER, tree_item(Some(2), None)),
+                (COLLAPSED_GROUP, tree_item(Some(2), Some(false))),
+                (UNLEVELED, tree_item(None, None)),
+                (COMBO_BOX, expandable(Role::ComboBox, true)),
+                (MENU_BUTTON, expandable(Role::Button, false)),
+                (TOGGLE, toggle),
+                (GROUP_LABEL, expandable(Role::Group, true)),
+            ],
+            tree: Some(Tree::new(ROOT)),
+            tree_id: TreeId::ROOT,
+            focus: ROOT,
+        })
+    }
+}
+
+struct NoActions;
+
+impl ActionHandler for NoActions {
+    fn do_action(&mut self, _: ActionRequest) {}
+}
+
+fn children(element: &NSObject) -> Vec<Id<NSObject>> {
+    let children: Id<NSArray<NSObject>> = unsafe { msg_send_id![element, accessibilityChildren] };
+    children.to_vec_retained()
+}
+
+fn allows(element: &NSObject, selector: Sel) -> bool {
+    unsafe { msg_send![element, isAccessibilitySelectorAllowed: selector] }
+}
+
+fn allows_disclosed(element: &NSObject) -> bool {
+    allows(element, sel!(isAccessibilityDisclosed))
+}
+
+fn allows_level(element: &NSObject) -> bool {
+    allows(element, sel!(accessibilityDisclosureLevel))
+}
+
+fn is_disclosed(element: &NSObject) -> bool {
+    unsafe { msg_send![element, isAccessibilityDisclosed] }
+}
+
+fn disclosure_level(element: &NSObject) -> NSInteger {
+    unsafe { msg_send![element, accessibilityDisclosureLevel] }
+}
+
+fn allows_expanded(element: &NSObject) -> bool {
+    allows(element, sel!(isAccessibilityExpanded))
+}
+
+fn is_expanded(element: &NSObject) -> bool {
+    unsafe { msg_send![element, isAccessibilityExpanded] }
+}
+
+fn main() {
+    let mtm = MainThreadMarker::new().expect("the test runs on the main thread");
+    let _application = NSApplication::sharedApplication(mtm);
+    let view = unsafe { NSView::initWithFrame(mtm.alloc(), NSRect::default()) };
+    let mut adapter = unsafe { Adapter::new(Id::as_ptr(&view) as *mut c_void, true, NoActions) };
+    let roots = adapter.view_children(&mut InitialTree);
+    let roots = unsafe { Id::retain(roots) }
+        .expect("the adapter returns its root elements")
+        .to_vec_retained();
+    assert_eq!(roots.len(), 1);
+    let elements = children(&roots[0]);
+    let [tree, combo_box, menu_button, toggle, group_label] = elements.as_slice() else {
+        panic!(
+            "the window presents five children, found {}",
+            elements.len()
+        );
+    };
+    let rows = children(tree);
+    let [group, collapsed_group, unleveled] = rows.as_slice() else {
+        panic!("the tree presents three rows, found {}", rows.len());
+    };
+    let members = children(group);
+    let [member] = members.as_slice() else {
+        panic!("the group presents one member, found {}", members.len());
+    };
+
+    assert!(allows_disclosed(group));
+    assert!(allows_level(group));
+    assert!(is_disclosed(group));
+    assert_eq!(
+        disclosure_level(group),
+        0,
+        "AppKit counts AccessKit's first level from zero"
+    );
+    assert!(
+        !allows_expanded(group),
+        "rows publish disclosure, not expansion"
+    );
+
+    assert!(allows_disclosed(collapsed_group));
+    assert!(allows_level(collapsed_group));
+    assert!(!is_disclosed(collapsed_group));
+    assert_eq!(disclosure_level(collapsed_group), 1);
+
+    assert!(
+        allows_level(member),
+        "every row with a level reports it, as in AppKit's outline views"
+    );
+    assert_eq!(disclosure_level(member), 1);
+    assert!(
+        !allows_disclosed(member),
+        "a row without an expanded state has no disclosure state"
+    );
+    assert!(!is_disclosed(member));
+    assert!(!allows_expanded(member));
+
+    assert!(!allows_disclosed(unleveled));
+    assert!(
+        !allows_level(unleveled),
+        "a row without a level reports none"
+    );
+    assert!(!allows_expanded(unleveled));
+
+    assert!(allows_expanded(combo_box));
+    assert!(is_expanded(combo_box));
+    assert!(
+        !allows_disclosed(combo_box) && !allows_level(combo_box),
+        "only rows publish disclosure"
+    );
+    assert!(allows_expanded(menu_button));
+    assert!(!is_expanded(menu_button));
+    assert!(
+        !allows_expanded(toggle),
+        "a toggle button is published as a checkbox"
+    );
+    assert!(
+        !allows_expanded(group_label),
+        "AppKit defines no expanded state for a group"
+    );
+
+    // AppKit offers no in-process way to observe posted notifications, and the adapter's queued
+    // events are opaque, so this checks the state after an update that posts
+    // AXRowCollapsed and AXRowExpanded.
+    adapter
+        .update_if_active(|| TreeUpdate {
+            nodes: vec![
+                (GROUP, group_row(false)),
+                (COLLAPSED_GROUP, tree_item(Some(2), Some(true))),
+                (COMBO_BOX, expandable(Role::ComboBox, false)),
+            ],
+            tree: None,
+            tree_id: TreeId::ROOT,
+            focus: ROOT,
+        })
+        .expect("the active adapter returns events")
+        .raise();
+    assert!(!is_disclosed(group));
+    assert!(is_disclosed(collapsed_group));
+    assert!(!is_expanded(combo_box));
+    println!("disclosure_state: ok");
+}

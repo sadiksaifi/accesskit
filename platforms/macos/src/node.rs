@@ -353,6 +353,41 @@ impl NodeWrapper<'_> {
     pub(crate) fn is_item_like(&self) -> bool {
         self.0.is_item_like() && self.0.role() != Role::Tab
     }
+
+    fn is_outline_row(&self) -> bool {
+        matches!(self.0.role(), Role::TreeItem | Role::Row)
+    }
+
+    /// The disclosure state of a row that AppKit publishes as an outline row, if it has one.
+    pub(crate) fn is_disclosed(&self) -> Option<bool> {
+        if !self.is_outline_row() {
+            return None;
+        }
+        self.0.data().is_expanded()
+    }
+
+    /// The zero-based disclosure level of an outline row with a level.
+    fn disclosure_level(&self) -> Option<usize> {
+        if !self.is_outline_row() {
+            return None;
+        }
+        // AccessKit levels follow ARIA's one-based `aria-level`, as in Chromium, while AppKit's
+        // disclosure levels start at zero.
+        self.0.level().map(|level| level.saturating_sub(1))
+    }
+
+    /// The expanded state of a control that AppKit publishes as expandable, if it has one.
+    fn is_expanded(&self) -> Option<bool> {
+        let expandable = match self.0.role() {
+            Role::ComboBox | Role::EditableComboBox | Role::DisclosureTriangle => true,
+            Role::Button | Role::DefaultButton => self.0.toggled().is_none(),
+            _ => false,
+        };
+        if !expandable {
+            return None;
+        }
+        self.0.data().is_expanded()
+    }
 }
 
 // derived from objc2 0.6 `AnyObject::downcast_ref`
@@ -626,6 +661,26 @@ declare_class!(
         #[method_id(accessibilityNextContents)]
         fn next_contents(&self) -> Option<Id<NSArray<PlatformNode>>> {
             self.splitter_contents(SplitterSide::Next)
+        }
+
+        #[method(isAccessibilityDisclosed)]
+        fn is_disclosed(&self) -> bool {
+            self.resolve(|node| NodeWrapper(node).is_disclosed().unwrap_or(false))
+                .unwrap_or(false)
+        }
+
+        #[method(accessibilityDisclosureLevel)]
+        fn disclosure_level(&self) -> NSInteger {
+            self.resolve(|node| NodeWrapper(node).disclosure_level())
+                .flatten()
+                .and_then(|level| level.try_into().ok())
+                .unwrap_or(0)
+        }
+
+        #[method(isAccessibilityExpanded)]
+        fn is_expanded(&self) -> bool {
+            self.resolve(|node| NodeWrapper(node).is_expanded().unwrap_or(false))
+                .unwrap_or(false)
         }
 
         #[method(isAccessibilityElement)]
@@ -1292,6 +1347,15 @@ declare_class!(
                     || selector == sel!(accessibilityNextContents)
                 {
                     return node.role() == Role::Splitter && node.orientation().is_some();
+                }
+                if selector == sel!(isAccessibilityDisclosed) {
+                    return NodeWrapper(node).is_disclosed().is_some();
+                }
+                if selector == sel!(accessibilityDisclosureLevel) {
+                    return NodeWrapper(node).disclosure_level().is_some();
+                }
+                if selector == sel!(isAccessibilityExpanded) {
+                    return NodeWrapper(node).is_expanded().is_some();
                 }
                 if selector == sel!(accessibilityTabs) {
                     return node.role() == Role::TabList;

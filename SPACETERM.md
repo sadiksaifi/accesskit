@@ -29,6 +29,7 @@ dependency for the core's serialization regressions.
 - `fix(macos): publish headings with the AXHeading role`
 - `feat(macos): show context menus through AXShowMenu`
 - `feat(macos): publish the contents on each side of a splitter`
+- `feat(macos): publish disclosure state for expandable nodes`
 - `fix(atspi): publish the application root before registry embedding`
 - `fix(atspi): start the method dispatcher before registry embedding`
 - `fix(atspi): treat a new tab list's or tree's selection as initial, not changed`
@@ -49,6 +50,19 @@ wholly on one side along its axis; other splitters lie on neither side. A splitt
 position from the leading edge, as in AppKit, so a splitter at zero has no previous contents. The
 `splitter_contents` integration test checks both orientations, a filtered container, a sibling
 spanning the split, a splitter at zero, and nodes without contents on the main thread.
+
+The disclosure patch publishes `AXDisclosing` for a tree item or row with an expanded state and
+`AXExpanded` for a combo box, disclosure triangle, or untoggled button with one. Every tree item or
+row with a level publishes `AXDisclosureLevel`, as each row of AppKit's outline view does, so
+VoiceOver conveys the hierarchy of rows that cannot expand. Each selector is allowed only when its
+state or level is present. AccessKit levels start at one, as ARIA's `aria-level`, Chromium, and
+SpaceTerm count them, and AppKit's disclosure levels start at zero, so the first level is published
+as zero. When a row's expanded state changes, the adapter posts `AXRowExpanded` or `AXRowCollapsed`
+so VoiceOver announces it. AppKit defines no public notification for other expandable controls. The
+`disclosure_state` integration test checks expanded and collapsed rows, a leveled row without an
+expanded state, a row without either, expandable controls, roles without an expanded state, and the
+states after an update on the main thread. AppKit offers no in-process way to observe posted
+notifications, so the test does not observe them.
 
 The heading patch changes `Role::Heading` from `Heading` to `AXHeading` so VoiceOver can
 recognize headings. `Role::DocSubtitle` already maps to `AXHeading` in the role table and
