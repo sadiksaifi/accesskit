@@ -71,3 +71,7 @@ harness = false
 [[test]]
 name = "splitter_contents"
 harness = false
+
+[[test]]
+name = "disclosure_state"
+harness = false
