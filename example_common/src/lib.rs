@@ -379,16 +379,4 @@ pub fn print_instructions() {
     println!(
         "- In the message field, [Enter] sends the message, and [Ctrl]+[Enter] starts a new line."
     );
-    #[cfg(target_os = "windows")]
-    println!(
-        "Enable Narrator with [Win]+[Ctrl]+[Enter] (or [Win]+[Enter] on older versions of Windows)."
-    );
-    #[cfg(any(
-        target_os = "linux",
-        target_os = "dragonfly",
-        target_os = "freebsd",
-        target_os = "netbsd",
-        target_os = "openbsd"
-    ))]
-    println!("Enable Orca with [Super]+[Alt]+[S].");
 }

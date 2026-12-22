@@ -3,9 +3,8 @@
 // the LICENSE-APACHE file) or the MIT license (found in
 // the LICENSE-MIT file), at your option.
 
-use crate::text_index::TextIndex;
 use accesskit::{Node, NodeId, TreeId, TreeInfo, TreeUpdate};
-use alloc::{sync::Arc, vec, vec::Vec};
+use alloc::{vec, vec::Vec};
 use core::fmt;
 use hashbrown::{HashMap, HashSet};
 
@@ -66,7 +65,6 @@ pub(crate) struct SubtreeState {
 
 #[derive(Clone, Debug)]
 pub struct TreeState {
-    pub(crate) text_indexes: HashMap<FullNodeId, Arc<TextIndex>>,
     pub(crate) nodes: HashMap<FullNodeId, NodeState>,
     pub(crate) info: TreeInfo,
     pub(crate) root: FullNodeId,
@@ -234,31 +232,11 @@ impl TreeState {
             }
         }
 
-        let mut rebuild_text = HashSet::new();
-        let mut changed_runs = Vec::new();
         let update_nodes: HashMap<_, _> = update
             .nodes
             .iter()
             .map(|(id, data)| (map_id(*id), data))
             .collect();
-        for (id, data) in &update.nodes {
-            let id = map_id(*id);
-            if self.nodes.get(&id).is_none_or(|old| {
-                !same_children(&old.data, data) && old.data.children() != data.children()
-            }) {
-                rebuild_text.insert(id);
-            }
-            if data.role() == accesskit::Role::TextRun {
-                changed_runs.push(id);
-            } else if let Some(ParentAndIndex(parent, _)) = self
-                .nodes
-                .get(&id)
-                .filter(|old| old.data.role() == accesskit::Role::TextRun)
-                .and_then(|old| old.parent_and_index)
-            {
-                rebuild_text.insert(parent);
-            }
-        }
         // Unchanged shared child storage needs no parent/index reconciliation.
         // A changed parent must still not claim a child retained by another parent.
         for (local_node_id, node_data) in &update.nodes {
@@ -558,58 +536,6 @@ impl TreeState {
             }
         }
 
-        for id in &changed_runs {
-            if let Some(ParentAndIndex(parent, _)) =
-                self.nodes.get(id).and_then(|node| node.parent_and_index)
-            {
-                if !self.text_indexes.contains_key(&parent) {
-                    rebuild_text.insert(parent);
-                }
-            }
-        }
-        for parent in &rebuild_text {
-            self.text_indexes.remove(parent);
-            if let Some(node) = self.nodes.get(parent) {
-                let (_, index) = parent.to_components();
-                let runs = node
-                    .data
-                    .children()
-                    .iter()
-                    .map(|id| {
-                        let id = FullNodeId::new(*id, index);
-                        let data = &self.nodes.get(&id)?.data;
-                        (data.role() == accesskit::Role::TextRun
-                            && data.children().is_empty()
-                            && data.tree_id().is_none()
-                            && !data.is_hidden())
-                        .then(|| (id, data.value().unwrap_or("")))
-                    })
-                    .collect::<Option<Vec<_>>>();
-                if let Some(runs) = runs.filter(|runs| !runs.is_empty()) {
-                    self.text_indexes.insert(*parent, TextIndex::build(&runs));
-                }
-            }
-        }
-        for id in changed_runs {
-            let Some(node) = self.nodes.get(&id) else {
-                continue;
-            };
-            let Some(ParentAndIndex(parent, position)) = node.parent_and_index else {
-                continue;
-            };
-            if !rebuild_text.contains(&parent) {
-                if node.data.is_hidden()
-                    || !node.data.children().is_empty()
-                    || node.data.tree_id().is_some()
-                {
-                    self.text_indexes.remove(&parent);
-                } else if let Some(index) = self.text_indexes.get_mut(&parent) {
-                    *index = index.replace(position, id, node.data.value().unwrap_or(""));
-                }
-            }
-        }
-        self.text_indexes
-            .retain(|id, _| self.nodes.contains_key(id));
         self.focus = self.compute_effective_focus();
 
         self.validate_global();
@@ -731,7 +657,6 @@ impl Tree {
         let mut tree_index_map = TreeIndexMap::default();
         let tree_index = tree_index_map.get_or_create_index(initial_state.tree_id);
         let mut state = TreeState {
-            text_indexes: HashMap::new(),
             nodes: HashMap::new(),
             root: FullNodeId::new(tree.root, tree_index),
             info: tree,
@@ -821,9 +746,6 @@ impl Tree {
         for id in changes.removed_node_ids {
             self.state.nodes.remove(&id);
         }
-        self.state
-            .text_indexes
-            .clone_from(&self.next_state.text_indexes);
         if self.state.info != self.next_state.info {
             self.state.info.clone_from(&self.next_state.info);
         }
@@ -887,7 +809,7 @@ mod tests {
     }
 
     #[test]
-    fn retained_text_index_tracks_sparse_edits_and_cursor_offsets() {
+    fn shared_children_keep_text_across_sparse_edits() {
         let children = alloc::sync::Arc::new((1..=10_000).map(NodeId).collect::<Vec<_>>());
         let mut root = Node::new(Role::Terminal);
         root.set_shared_children(alloc::sync::Arc::clone(&children));
@@ -907,7 +829,6 @@ mod tests {
             },
             true,
         );
-        let previous = tree.state().clone();
         let mut changed = Node::new(Role::TextRun);
         changed.set_value("A\u{301}long");
         changed.set_character_lengths(vec![3, 1, 1, 1, 1]);
@@ -933,18 +854,11 @@ mod tests {
         assert_eq!(
             tree.state()
                 .root()
-                .direct_text_run_changes(&previous.root()),
-            Some(vec![(node_id(17), 32)])
-        );
-        assert_eq!(
-            tree.state()
-                .root()
                 .text_selection_focus()
                 .unwrap()
                 .to_global_usv_index(),
             20_003
         );
-        let previous = tree.state().clone();
         root.set_text_caret_bounds(accesskit::Rect {
             x0: 1.0,
             x1: 1.0,
@@ -963,9 +877,14 @@ mod tests {
         assert_eq!(
             tree.state()
                 .root()
-                .direct_text_run_changes(&previous.root()),
-            Some(Vec::new())
+                .text_selection_focus()
+                .unwrap()
+                .to_global_usv_index(),
+            20_003
         );
+        let edited = tree.state().node_by_id(node_id(17)).unwrap();
+        assert_eq!(edited.data().value(), Some("A\u{301}long"));
+        assert_eq!(edited.parent_id(), Some(node_id(0)));
     }
 
     #[test]

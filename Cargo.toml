@@ -4,11 +4,8 @@ members = [
     "accesskit",
     "accesskit_consumer",
     "adapters/android",
-    "adapters/atspi-common",
     "adapters/ios",
     "adapters/macos",
-    "adapters/unix",
-    "adapters/windows",
     "adapters/winit",
     "example_common",
 ]

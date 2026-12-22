@@ -291,20 +291,6 @@ impl<'a> Position<'a> {
     }
 
     pub fn to_global_usv_index(&self) -> usize {
-        // Password text is counted in masking characters, not raw scalars.
-        if !self.root_node.is_password_input() {
-            if let Some(offset) = self.root_node.direct_text_offset(&self.inner.node) {
-                let end = self.inner.node.data().character_lengths()[..self.inner.character_index]
-                    .iter()
-                    .copied()
-                    .map(usize::from)
-                    .sum::<usize>();
-                return offset
-                    + self.inner.node.data().value().unwrap()[..end]
-                        .chars()
-                        .count();
-            }
-        }
         let is_masked = self.root_node.text_runs_need_masking();
         let mut total_length = 0usize;
         for node in self.root_node.text_runs() {
