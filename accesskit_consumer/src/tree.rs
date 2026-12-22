@@ -859,12 +859,7 @@ mod tests {
                 .to_global_usv_index(),
             20_003
         );
-        root.set_text_caret_bounds(accesskit::Rect {
-            x0: 1.0,
-            x1: 1.0,
-            y0: 0.0,
-            y1: 10.0,
-        });
+        root.set_label("Terminal");
         tree.update_and_process_changes(
             TreeUpdate {
                 nodes: vec![(NodeId(0), root)],

@@ -61,10 +61,7 @@ jobs:
         include:
           - os: macOS-latest
             name: macOS
-            adapters: "-p accesskit_macos"
-          - os: macOS-latest
-            name: Android
-            adapters: "-p accesskit_android"
+            adapters: "-p accesskit_macos -p accesskit_android"
           - os: macOS-latest
             name: iOS Simulator
             target: "aarch64-apple-ios-sim"
@@ -97,10 +94,7 @@ jobs:
         include:
           - os: macOS-latest
             name: macOS
-            adapters: "-p accesskit_macos"
-          - os: macOS-latest
-            name: Android
-            adapters: "-p accesskit_android"
+            adapters: "-p accesskit_macos -p accesskit_android"
           - os: macOS-latest
             name: iOS Simulator
             target: "aarch64-apple-ios-sim"
@@ -144,10 +138,7 @@ jobs:
         include:
           - os: macOS-latest
             name: macOS
-            adapters: "-p accesskit_macos"
-          - os: macOS-latest
-            name: Android
-            adapters: "-p accesskit_android"
+            adapters: "-p accesskit_macos -p accesskit_android"
           - os: macOS-latest
             name: iOS Simulator
             target: "aarch64-apple-ios-sim"

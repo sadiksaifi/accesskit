@@ -1,9 +1,10 @@
 # SpaceTerm fork
 
-SpaceTerm uses this AccessKit fork to preserve Terminal caret geometry, complete word boundaries, and
-efficient sparse text updates, and to attach host-owned macOS accessibility elements to AccessKit
-nodes. The workspace holds the core and consumer crates and the macOS, iOS, Android, and winit
-adapters. Cargo pins the core, consumer, and macOS adapter crates to a commit on this fork's
+SpaceTerm uses this AccessKit fork to share child storage between accessibility updates, so an
+update that keeps a node's children skips reconciling them, and to extend the macOS adapter:
+host-owned accessibility elements attached to nodes, headings, context menus, splitter contents, and
+disclosure state. The workspace holds the core and consumer crates and the macOS, iOS, Android, and
+winit adapters. Cargo pins the core, consumer, and macOS adapter crates to a commit on this fork's
 `spaceterm` branch, one commit per patch rebased onto upstream. The GPUI fork
 `https://github.com/sadiksaifi/gpui` pins the same commit in its root `[patch.crates-io]`, and
 SpaceTerm's `mise run gpui:bump` copies that pin and adds a `pins/<sha>` tag here so a rebase never
@@ -27,8 +28,7 @@ serialization regressions and one test target per fork macOS integration test.
 
 ## Patches
 
-- `feat(text): support terminal caret geometry and wide word boundaries`
-- `perf(text): retain incremental indexes for sparse terminal updates`
+- `perf(text): retain incremental indexes for sparse terminal updates` (shared child storage only)
 - `feat(macos): attach host-owned native elements to nodes`
 - `fix(macos): publish headings with the AXHeading role`
 - `feat(macos): show context menus through AXShowMenu`
@@ -36,12 +36,12 @@ serialization regressions and one test target per fork macOS integration test.
 - `feat(macos): publish disclosure state for expandable nodes`
 - `fix(macos): announce disclosure changes only between presented states`
 - `refactor!: remove the Linux and Windows adapters`
+- `refactor!: drop the terminal text patches nothing reads`
 
-The wide word boundary property is stored as a `Vec<u32>`, like upstream's other list properties,
-so `Node::set_word_starts_u32` accepts `impl Into<Vec<u32>>`. Password inputs ignore wide
-boundaries, as upstream ignores their narrow ones. `Node::set_shared_children` stores children in
-shared `Arc` storage that `Node::clone_from` keeps shared, because the consumer detects unchanged
-child order by pointer and then skips reconciling those children.
+`Node::set_shared_children` stores children in shared `Arc` storage that `Node::clone_from` keeps
+shared, because the consumer detects unchanged child order by pointer and then skips reconciling
+those children. A changed parent still panics if it claims a child that another updated parent
+keeps.
 
 The context menu patch implements `accessibilityPerformShowMenu` and allows the selector only
 when the node supports `Action::ShowContextMenu` under the adapter's filter. AppKit discovers
@@ -91,14 +91,17 @@ remains unchanged. The `heading_roles` integration test checks both roles throug
 accessibility interface on the main thread.
 
 The shared-children core test imports `alloc::vec` so it builds without the core's optional
-standard-library features. Every patch test is included.
+standard-library features.
 
 ## Updating
 
 1. Fetch upstream from `https://github.com/AccessKit/accesskit`. Rebase onto the upstream release
    whose crate versions GPUI resolves, review the patches against upstream changes, and update the
    upstream base above. When the rebase conflicts on a removed Linux or Windows file, delete the
-   file again.
+   file again. At the next rebase, drop the commits that later removals supersede: the `fix(atspi)`
+   commits `f026254`, `50029d5`, `8638402`, `ebcc44b`, `382439d`, and `7c6f4e9`, and the text commit
+   `1d26c8d`. Reduce `dc286fc` to shared child storage, with the core's `serde_json` test dependency
+   from `1d26c8d`, and remove this list.
 2. Run the validation below, then commit source and documentation changes with Conventional Commits.
 3. Push the rebased branch with `git push --force-with-lease origin spaceterm`.
 4. In the GPUI fork, pin the new commit in all three root `[patch.crates-io]` entries, refresh its
