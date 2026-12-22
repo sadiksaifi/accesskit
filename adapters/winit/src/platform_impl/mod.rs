@@ -6,25 +6,8 @@
 
 pub use self::platform::*;
 
-#[cfg(target_os = "windows")]
-#[path = "windows.rs"]
-mod platform;
-
 #[cfg(target_os = "macos")]
 #[path = "macos.rs"]
-mod platform;
-
-#[cfg(all(
-    feature = "accesskit_unix",
-    any(
-        target_os = "linux",
-        target_os = "dragonfly",
-        target_os = "freebsd",
-        target_os = "netbsd",
-        target_os = "openbsd"
-    )
-))]
-#[path = "unix.rs"]
 mod platform;
 
 #[cfg(all(feature = "accesskit_android", target_os = "android"))]
@@ -36,18 +19,7 @@ mod platform;
 mod platform;
 
 #[cfg(not(any(
-    target_os = "windows",
     target_os = "macos",
-    all(
-        feature = "accesskit_unix",
-        any(
-            target_os = "linux",
-            target_os = "dragonfly",
-            target_os = "freebsd",
-            target_os = "netbsd",
-            target_os = "openbsd"
-        )
-    ),
     all(feature = "accesskit_android", target_os = "android"),
     target_os = "ios"
 )))]

@@ -19,15 +19,7 @@ const CHARACTER_WIDTH: f32 = 9.0;
 const LINE_HEIGHT: f64 = 20.0;
 /// The character masking those of a password, the one each platform's own
 /// password fields use.
-const PASSWORD_MASK: &str = if cfg!(any(
-    target_os = "android",
-    target_os = "ios",
-    target_os = "macos"
-)) {
-    "\u{2022}"
-} else {
-    "\u{25cf}"
-};
+const PASSWORD_MASK: &str = "\u{2022}";
 
 /// The kind of text a [`TextInput`] accepts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

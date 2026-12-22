@@ -47,11 +47,6 @@ We have platform-specific tests that do not run when doing `cargo test` from the
 2. Run platform-specific tests by issuing the appropriate command for your platform:
    ``` shell
    cargo test -p accesskit_macos
-   cargo test -p accesskit_unix
-   cargo test -p accesskit_windows
    cargo test -p accesskit_ios --target aarch64-apple-ios-sim
    cargo test -p accesskit_android
    ```
-
-> [!WARNING]
-> **Windows**: Some end-to-end tests may fail if the created window loses focus. This can happen when using the terminal built into your IDE. Try running them from Powershell or the Command Prompt instead.

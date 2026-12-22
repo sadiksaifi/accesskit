@@ -40,11 +40,6 @@ jobs:
           - target: aarch64-apple-darwin
           - target: aarch64-apple-ios
           - target: aarch64-linux-android
-          - target: i686-pc-windows-gnu
-          - target: i686-pc-windows-msvc
-          - target: x86_64-pc-windows-gnu
-          - target: x86_64-pc-windows-msvc
-          - target: x86_64-unknown-linux-gnu
 
     name: cargo-deny ${{ matrix.target }}
     runs-on: ubuntu-22.04
@@ -64,17 +59,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: windows-latest
-            name: Windows
-            adapters: "-p accesskit_windows"
           - os: macOS-latest
             name: macOS
             adapters: "-p accesskit_macos"
-          - os: ubuntu-latest
-            name: Linux
-            adapters: "-p accesskit_unix"
-            extra_adapter_clippy: "-p accesskit_atspi_common --all-features"
-          - os: ubuntu-latest
+          - os: macOS-latest
             name: Android
             adapters: "-p accesskit_android"
           - os: macOS-latest
@@ -101,27 +89,16 @@ jobs:
       - name: cargo clippy (adapters)
         run: cargo clippy ${{ matrix.adapters }} ${{ matrix.target && format('--target {0}', matrix.target) }} --all-targets -- -D warnings
 
-      - name: cargo clippy (extra adapters)
-        if: ${{ matrix.extra_adapter_clippy }}
-        run: cargo clippy ${{ matrix.extra_adapter_clippy }} --all-targets -- -D warnings
-
   doc:
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: windows-latest
-            name: Windows
-            adapters: "-p accesskit_windows"
           - os: macOS-latest
             name: macOS
             adapters: "-p accesskit_macos"
-          - os: ubuntu-latest
-            name: Linux
-            adapters: "-p accesskit_unix"
-            extra_adapter_doc: "-p accesskit_atspi_common --all-features"
-          - os: ubuntu-latest
+          - os: macOS-latest
             name: Android
             adapters: "-p accesskit_android"
           - os: macOS-latest
@@ -144,14 +121,10 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: cargo doc (common packages)
-        run: cargo doc -p accesskit -p accesskit_consumer -p accesskit_winit --features winit/wayland-dlopen ${{ matrix.target && format('--target {0}', matrix.target) }}
+        run: cargo doc -p accesskit -p accesskit_consumer -p accesskit_winit ${{ matrix.target && format('--target {0}', matrix.target) }}
 
       - name: cargo doc (adapters)
         run: cargo doc ${{ matrix.adapters }} ${{ matrix.target && format('--target {0}', matrix.target) }}
-
-      - name: cargo doc (extra adapters)
-        if: ${{ matrix.extra_adapter_doc }}
-        run: cargo doc ${{ matrix.extra_adapter_doc }}
 
   find-msrv:
     runs-on: ubuntu-latest
@@ -169,16 +142,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: windows-latest
-            name: Windows
-            adapters: "-p accesskit_windows"
           - os: macOS-latest
             name: macOS
             adapters: "-p accesskit_macos"
-          - os: ubuntu-latest
-            name: Linux
-            adapters: "-p accesskit_atspi_common -p accesskit_unix"
-          - os: ubuntu-latest
+          - os: macOS-latest
             name: Android
             adapters: "-p accesskit_android"
           - os: macOS-latest
